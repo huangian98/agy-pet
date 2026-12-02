@@ -1,0 +1,44 @@
+{
+  "agy-pet": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "./hooks/notify-pet.sh",
+        "timeout": 2
+      }
+    ],
+    "PreInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/notify-pet.sh",
+        "timeout": 2
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "./hooks/notify-pet.sh",
+            "timeout": 2
+          }
+        ]
+      }
+    ],
+    "PostInvocation": [
+      {
+        "type": "command",
+        "command": "./hooks/notify-pet.sh",
+        "timeout": 2
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "./hooks/notify-pet.sh",
+        "timeout": 2
+      }
+    ]
+  }
+}

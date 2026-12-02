@@ -1,0 +1,658 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Gemini Antigravity Pet</title>
+  <style>
+    * { box-sizing: border-box; user-select: none; -webkit-user-select: none; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100vw;
+      height: 100vh;
+      overflow: hidden;
+      background: transparent;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif;
+    }
+    #stage {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: flex-end;
+      cursor: grab;
+    }
+    #stage:active { cursor: grabbing; }
+    #bubble {
+      position: absolute;
+      top: 52px;
+      left: 50%;
+      transform: translateX(-50%) translateY(6px);
+      max-width: 88%;
+      padding: 6px 11px;
+      border-radius: 14px;
+      background: rgba(24, 24, 30, 0.88);
+      color: #f4f4f8;
+      font-size: 12px;
+      line-height: 1.35;
+      text-align: center;
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.28);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.2s ease, transform 0.2s ease;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      z-index: 10;
+    }
+    #bubble.visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+    #status-pill {
+      position: absolute;
+      top: 84px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 0.03em;
+      color: rgba(255, 255, 255, 0.9);
+      background: rgba(20, 20, 28, 0.65);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      opacity: 0;
+      transition: opacity 0.2s ease;
+      pointer-events: none;
+      z-index: 11;
+    }
+    #stage:hover #status-pill { opacity: 1; }
+    .heart-particle {
+      position: absolute;
+      font-size: 14px;
+      pointer-events: none;
+      z-index: 15;
+      animation: floatHeart 0.9s ease-out forwards;
+    }
+    @keyframes floatHeart {
+      0%   { opacity: 1; transform: translate(-50%, 0) scale(0.8); }
+      100% { opacity: 0; transform: translate(-50%, -34px) scale(1.25); }
+    }
+    .canvas-wrap {
+      position: relative;
+      width: 100%;
+      aspect-ratio: 16 / 9;
+      transform: translateY(10%);
+    }
+    canvas {
+      position: absolute;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    #petCanvas {
+      z-index: 1;
+      opacity: 1;
+    }
+    #fadeCanvas {
+      z-index: 2;
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 0.35s ease-out;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div id="bubble"></div>
+    <div class="canvas-wrap">
+      <canvas id="petCanvas" width="640" height="360"></canvas>
+      <canvas id="fadeCanvas" width="640" height="360"></canvas>
+    </div>
+    <div id="status-pill">IDLE</div>
+  </div>
+
+  <script>
+    const canvas = document.getElementById("petCanvas");
+    const ctx = canvas.getContext("2d");
+    const fadeCanvas = document.getElementById("fadeCanvas");
+    const fadeCtx = fadeCanvas.getContext("2d");
+    const bubbleEl = document.getElementById("bubble");
+    const statusEl = document.getElementById("status-pill");
+
+    let animMap = new Map();
+    let imageCache = new Map();
+    let currentAnim = null;
+    let currentImg = null;
+    let frameIdx = 0;
+    let lastFrameTime = 0;
+    let loopOnce = false;
+    let queuedAnim = null;
+    let isTransitioning = false;
+    let activeAudio = null;
+    let isMuted = false;
+    let isRoaming = true;
+    let isAirborne = false;
+    let walkDirection = -1; // -1 left, +1 right
+    let agentState = "IDLE";
+    let bubbleTimer = null;
+    let idleTimer = null;
+    let workingResetTimer = null;
+    let lastHeadPos = null;
+    let headRubDistance = 0;
+    let lastPettingTime = 0;
+    let lastHeartTime = 0;
+
+    const SNACK_MENU = [
+      { id: "大口吃零食", text: "🍪 Nom nom nom~" },
+      { id: "吃冰淇淋融化", text: "🍦 Brain freeze!" },
+      { id: "吃糖葫芦", text: "🍡 Sweet tanghulu!" },
+      { id: "吃西瓜", text: "🍉 Refreshing!" },
+      { id: "吃汤圆", text: "🥣 Warm & chewy!" },
+      { id: "吃饺子", text: "🥟 Delicious!" },
+      { id: "吃青团", text: "🍵 Mmm, matcha!" },
+      { id: "偷吃零食被抓住", text: "😳 Caught snacking!" }
+    ];
+
+    const PETTING_REACTIONS = [
+      { id: "点击回应-开心跃动", text: "💕 Purr~!" },
+      { id: "用蓬松紫色猫尾拍打地面", text: "✨ *happy tail swish*" },
+      { id: "蝴蝶蜜蜂环绕头顶开花", text: "🌸 Hehe, that tickles!" },
+      { id: "星星精灵现世", text: "⭐ More headpats please~" }
+    ];
+
+    const CLICK_REACTIONS = [
+      { id: "点击回应-开心跃动", text: "✨ Ready when you are!" },
+      { id: "点击回应-元气挥手", text: "👋 Hey there!" },
+      { id: "点击回应-害羞惊讶", text: "😳 Eek!" },
+      { id: "点击回应-傲娇生气", text: "😤 Hey, I'm working here!" }
+    ];
+
+    const AMBIENT_IDLE = [
+      // Daily & Chill
+      { id: "吃Token", text: "😋 Snacking on tokens..." },
+      { id: "大口吃零食", text: "🍪 Snack break~" },
+      { id: "吃西瓜", text: "🍉 Sweet watermelon~" },
+      { id: "吃冰淇淋融化", text: "🍦 Melting ice cream!" },
+      { id: "超大伸懒腰", text: "🥱 Big stretch~" },
+      { id: "哈欠连天", text: "🥱 So sleepy..." },
+      { id: "打瞌睡被惊醒", text: "💤 Whoa, I'm awake!" },
+      { id: "原地小憩沉眠", text: "😴 Zzz..." },
+      { id: "照镜子", text: "🪞 Looking cute today~" },
+      { id: "嘟嘴吹泡泡特效", text: "🫧 *pop*" },
+      { id: "悠闲哼歌", text: "🎵 Hmm hmm~" },
+      { id: "原地敲击桌面互动", text: "🥁 *tap tap tap*" },
+      { id: "原地漂浮踏步", text: "✨ Floating around~" },
+      { id: "小幅度原地360度旋转展示", text: "💫 Ta-da~!" },
+      // Play & Talents
+      { id: "原地专心玩魔方", text: "🧊 Solving a Rubik's cube..." },
+      { id: "下五子棋", text: "⚫⚪ Playing Gomoku~" },
+      { id: "原地蹲下玩玩具汽车", text: "🚗 Vroom vroom!" },
+      { id: "吹气球", text: "🎈 Blowing a balloon~" },
+      { id: "抽陀螺", text: "🌀 Spin spin spin!" },
+      { id: "荡秋千", text: "🌿 Swinging~" },
+      { id: "骑木马", text: "🎠 Wheee!" },
+      { id: "优雅猫耳娘舞", text: "💃 Graceful dance~" },
+      { id: "可爱宅舞", text: "🎶 Idol dance time!" },
+      { id: "轻快摇摆舞", text: "🕺 Vibing~" },
+      { id: "小提琴演奏", text: "🎻 Playing violin~" },
+      { id: "扑克魔术", text: "🃏 Pick a card!" },
+      { id: "凭空生花", text: "🌹 Magic flower!" },
+      { id: "变鸽子", text: "🕊️ Ta-da, a dove!" },
+      // Cute / Magic / Chitter-chatter
+      { id: "用蓬松紫色猫尾拍打地面", text: "💜 *swish swish*" },
+      { id: "动物环绕", text: "🐾 Little friends!" },
+      { id: "蝴蝶蜜蜂环绕头顶开花", text: "🦋 Flowers & butterflies~" },
+      { id: "星星精灵现世", text: "🌟 Starlight magic!" },
+      { id: "放风筝", text: "🪁 Flying a kite~" },
+      { id: "堆雪人", text: "⛄ Building a snowman!" },
+      { id: "碎碎念-发呆碎碎念", text: "💭 Daydreaming..." },
+      { id: "碎碎念-对屏碎碎念", text: "👀 Whatcha coding?" },
+      { id: "是啊，吃什么", text: "🤔 What should we eat..." }
+    ];
+    let lastAmbientId = "";
+
+    function showBubble(text, ms = 3200) {
+      if (!text) return;
+      bubbleEl.textContent = text;
+      bubbleEl.classList.add("visible");
+      clearTimeout(bubbleTimer);
+      bubbleTimer = setTimeout(() => bubbleEl.classList.remove("visible"), ms);
+    }
+
+    function setAgentPill(label) {
+      statusEl.textContent = label;
+    }
+
+    function loadSpritesheet(anim) {
+      const src = "/assets/" + encodeURI(anim.sources.webp);
+      if (imageCache.has(src)) {
+        return Promise.resolve(imageCache.get(src));
+      }
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => {
+          imageCache.set(src, img);
+          resolve(img);
+        };
+        img.onerror = reject;
+        img.src = src;
+      });
+    }
+
+    function stopAudio() {
+      if (activeAudio) {
+        activeAudio.pause();
+        activeAudio = null;
+      }
+    }
+
+    function playAudioForAnim(animId) {
+      stopAudio();
+      if (isMuted) return;
+      const audioUrl = "/assets/audio/" + encodeURIComponent(animId) + ".m4a";
+      const audio = new Audio(audioUrl);
+      audio.volume = 0.45;
+      audio.play().catch(() => {});
+      activeAudio = audio;
+    }
+
+    function drawFrame(anim, img, idx) {
+      const sheet = anim.spritesheet;
+      const drawIdx = Math.min(idx, sheet.frameCount - 1);
+      const col = drawIdx % sheet.columns;
+      const row = Math.floor(drawIdx / sheet.columns);
+      const sx = col * sheet.frameWidth;
+      const sy = row * sheet.frameHeight;
+
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      ctx.save();
+      const shouldFlip = ((anim.id === "螃蟹走路" || anim.id === "原地左转奔跑") && walkDirection > 0);
+      if (shouldFlip) {
+        ctx.translate(canvas.width, 0);
+        ctx.scale(-1, 1);
+      }
+      ctx.drawImage(
+        img,
+        sx, sy, sheet.frameWidth, sheet.frameHeight,
+        0, 0, canvas.width, canvas.height
+      );
+      ctx.restore();
+      return drawIdx;
+    }
+
+    async function startAnimationNow(animId, bubbleText = "", once = false) {
+      const anim = animMap.get(animId);
+      if (!anim) return;
+      const hadPrev = !!currentAnim && currentAnim.id !== animId;
+      isTransitioning = true;
+      try {
+        const img = await loadSpritesheet(anim);
+        if (hadPrev) {
+          fadeCtx.clearRect(0, 0, fadeCanvas.width, fadeCanvas.height);
+          fadeCtx.drawImage(canvas, 0, 0);
+          fadeCanvas.style.transition = "none";
+          fadeCanvas.style.opacity = "1";
+        }
+        currentAnim = anim;
+        currentImg = img;
+        frameIdx = 0;
+        loopOnce = once;
+        drawFrame(anim, img, 0);
+        frameIdx = 1;
+        lastFrameTime = performance.now();
+        if (hadPrev) {
+          void fadeCanvas.offsetWidth;
+          fadeCanvas.style.transition = "opacity 0.35s ease-out";
+          requestAnimationFrame(() => {
+            fadeCanvas.style.opacity = "0";
+          });
+        }
+        if (bubbleText) showBubble(bubbleText);
+        playAudioForAnim(anim.id);
+      } catch (_) {
+      } finally {
+        isTransitioning = false;
+      }
+    }
+
+    async function queueOrPlayAnimation(animId, bubbleText = "", once = false, urgent = false) {
+      const canInterruptImmediately =
+        urgent ||
+        !currentAnim ||
+        currentAnim.id === "待机呼吸休闲" ||
+        currentAnim.id === "被鼠标拖拽悬空反馈";
+
+      if (canInterruptImmediately) {
+        queuedAnim = null;
+        await startAnimationNow(animId, bubbleText, once);
+      } else {
+        queuedAnim = {
+          animId,
+          bubbleText,
+          once,
+          state: agentState,
+          pill: statusEl.textContent
+        };
+      }
+    }
+
+    function returnToIdle(urgent = false) {
+      agentState = "IDLE";
+      setAgentPill("IDLE");
+      queueOrPlayAnimation("待机呼吸休闲", "", false, urgent);
+      scheduleAutonomousBehavior();
+    }
+
+    function scheduleAutonomousBehavior() {
+      clearTimeout(idleTimer);
+      const delay = 4500 + Math.random() * 5500;
+      idleTimer = setTimeout(() => {
+        if (isAirborne || agentState !== "IDLE") return;
+        if (isRoaming && Math.random() < 0.65) {
+          walkDirection = Math.random() < 0.5 ? -1 : 1;
+          agentState = "ROAMING";
+          const isRun = Math.random() < 0.4;
+          setAgentPill(isRun ? "RUNNING" : "WANDERING");
+          queueOrPlayAnimation(isRun ? "原地左转奔跑" : "螃蟹走路", isRun ? "💨 Zoomies!" : "", true);
+          return;
+        }
+        let pick = AMBIENT_IDLE[Math.floor(Math.random() * AMBIENT_IDLE.length)];
+        if (AMBIENT_IDLE.length > 1 && pick.id === lastAmbientId) {
+          pick = AMBIENT_IDLE[(AMBIENT_IDLE.indexOf(pick) + 1) % AMBIENT_IDLE.length];
+        }
+        lastAmbientId = pick.id;
+        queueOrPlayAnimation(pick.id, pick.text, true);
+      }, delay);
+    }
+
+    function renderLoop(now) {
+      requestAnimationFrame(renderLoop);
+      if (!currentAnim || !currentImg) return;
+
+      const sheet = currentAnim.spritesheet;
+      const fps = sheet.fps || 12;
+      const interval = 1000 / fps;
+      if (now - lastFrameTime < interval) return;
+      lastFrameTime = now;
+
+      if (isTransitioning) return;
+
+      const drawIdx = drawFrame(currentAnim, currentImg, frameIdx);
+
+      if (isRoaming && !isAirborne && window.webkit?.messageHandlers?.petBridge) {
+        if (currentAnim.id === "螃蟹走路" && agentState === "ROAMING" && drawIdx >= 26 && drawIdx <= 82) {
+          window.webkit.messageHandlers.petBridge.postMessage({
+            type: "moveBy",
+            dx: walkDirection * 4.0,
+            dy: 0
+          });
+        } else if (currentAnim.id === "原地左转奔跑" && drawIdx >= 20 && drawIdx <= 92) {
+          window.webkit.messageHandlers.petBridge.postMessage({
+            type: "moveBy",
+            dx: walkDirection * 7.5,
+            dy: 0
+          });
+        }
+      }
+
+      frameIdx++;
+
+      if (frameIdx >= sheet.frameCount) {
+        if (queuedAnim) {
+          const next = queuedAnim;
+          queuedAnim = null;
+          agentState = next.state;
+          setAgentPill(next.pill);
+          startAnimationNow(next.animId, next.bubbleText, next.once);
+          return;
+        }
+        if (loopOnce) {
+          if (agentState === "IDLE") {
+            scheduleAutonomousBehavior();
+          }
+          agentState = "IDLE";
+          setAgentPill("IDLE");
+          startAnimationNow("待机呼吸休闲", "", false);
+          scheduleAutonomousBehavior();
+        } else {
+          frameIdx = 0;
+        }
+      }
+    }
+
+    // Native callbacks
+    window.setMuted = (muted) => {
+      isMuted = !!muted;
+      if (isMuted) stopAudio();
+    };
+    window.setRoaming = (roaming) => {
+      isRoaming = !!roaming;
+      if (isRoaming && agentState === "IDLE" && !isAirborne) {
+        scheduleAutonomousBehavior();
+      }
+    };
+    window.onHitScreenEdge = () => {
+      walkDirection *= -1;
+    };
+    window.onNativePhysicsState = (state) => {
+      if (state === "drag") {
+        isAirborne = true;
+        clearTimeout(idleTimer);
+        setAgentPill("DRAGGING");
+        queueOrPlayAnimation("被鼠标拖拽悬空反馈", "Wheee~!", false, true);
+      } else if (state === "falling") {
+        isAirborne = true;
+        clearTimeout(idleTimer);
+        setAgentPill("AIRBORNE");
+        if (!currentAnim || currentAnim.id !== "被鼠标拖拽悬空反馈") {
+          queueOrPlayAnimation("被鼠标拖拽悬空反馈", "", false, true);
+        }
+      } else if (state === "landed") {
+        isAirborne = false;
+        returnToIdle(true);
+      }
+    };
+    window.onSingleClickPet = () => {
+      if (isAirborne) return;
+      const pick = CLICK_REACTIONS[Math.floor(Math.random() * CLICK_REACTIONS.length)];
+      clearTimeout(idleTimer);
+      queueOrPlayAnimation(pick.id, pick.text, true, true);
+    };
+    window.onDoubleClickPet = () => {
+      if (isAirborne) return;
+      clearTimeout(idleTimer);
+      queueOrPlayAnimation("点击回应-元气挥手", "🚀 Opening Antigravity!", true, true);
+    };
+    window.playPetAnimation = (animId, bubbleText = "", once = false) => {
+      queueOrPlayAnimation(animId, bubbleText, once, true);
+    };
+
+    window.feedPet = (kind) => {
+      if (isAirborne) return;
+      clearTimeout(idleTimer);
+      clearTimeout(workingResetTimer);
+      agentState = "FEEDING";
+      if (kind === "tokens") {
+        setAgentPill("EATING TOKENS");
+        queueOrPlayAnimation("吃Token", "🪙 Yummy tokens!", true, true);
+      } else {
+        const pick = SNACK_MENU[Math.floor(Math.random() * SNACK_MENU.length)];
+        setAgentPill("SNACK TIME");
+        queueOrPlayAnimation(pick.id, pick.text, true, true);
+      }
+    };
+
+    function spawnHeart(clientX, clientY) {
+      const now = performance.now();
+      if (now - lastHeartTime < 180) return;
+      lastHeartTime = now;
+      const stageRect = document.getElementById("stage").getBoundingClientRect();
+      const el = document.createElement("div");
+      el.className = "heart-particle";
+      el.textContent = Math.random() < 0.7 ? "💗" : "✨";
+      el.style.left = (clientX - stageRect.left + (Math.random() * 18 - 9)) + "px";
+      el.style.top = (clientY - stageRect.top - 8) + "px";
+      document.getElementById("stage").appendChild(el);
+      setTimeout(() => el.remove(), 920);
+    }
+
+    document.getElementById("stage").addEventListener("mousemove", (e) => {
+      if (isAirborne) {
+        lastHeadPos = null;
+        headRubDistance = 0;
+        return;
+      }
+      const rect = canvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return;
+      const nx = (e.clientX - rect.left) / rect.width;
+      const ny = (e.clientY - rect.top) / rect.height;
+      const inHead = (nx >= 0.34 && nx <= 0.64 && ny >= 0.04 && ny <= 0.48);
+
+      if (!inHead) {
+        lastHeadPos = null;
+        headRubDistance = Math.max(0, headRubDistance - 15);
+        return;
+      }
+
+      if (lastHeadPos) {
+        headRubDistance += Math.hypot(e.clientX - lastHeadPos.x, e.clientY - lastHeadPos.y);
+      }
+      lastHeadPos = { x: e.clientX, y: e.clientY };
+
+      if (headRubDistance > 28) {
+        spawnHeart(e.clientX, e.clientY);
+        const now = performance.now();
+        if (now - lastPettingTime > 3800 && (agentState === "IDLE" || agentState === "ROAMING" || agentState === "PETTING")) {
+          lastPettingTime = now;
+          headRubDistance = 0;
+          clearTimeout(idleTimer);
+          clearTimeout(workingResetTimer);
+          agentState = "PETTING";
+          setAgentPill("HEADPATS 💕");
+          const pick = PETTING_REACTIONS[Math.floor(Math.random() * PETTING_REACTIONS.length)];
+          queueOrPlayAnimation(pick.id, pick.text, true);
+        }
+      }
+    });
+
+    // Antigravity hook event handler
+    function handleHookEvent(payload) {
+      if (isAirborne) return;
+      clearTimeout(idleTimer);
+      clearTimeout(workingResetTimer);
+
+      const ev = payload.hookEventName || "";
+      const tool = payload.toolCall?.name || "";
+      const reason = payload.terminationReason || "";
+
+      if (ev === "SessionStart") {
+        agentState = "GREETING";
+        setAgentPill("SESSION START");
+        queueOrPlayAnimation("猫耳娘屈膝礼仪", "✨ New session started!", true);
+        return;
+      }
+
+      if (ev === "PreInvocation") {
+        agentState = "THINKING";
+        setAgentPill("THINKING");
+        queueOrPlayAnimation("工作状态-思考冒泡", "💭 Thinking...", false);
+        workingResetTimer = setTimeout(() => returnToIdle(false), 45000);
+        return;
+      }
+
+      if (ev === "PreToolUse" || ev === "PostToolUse") {
+        agentState = "WORKING";
+        setAgentPill(tool ? tool.toUpperCase() : "WORKING");
+        if (tool === "edit_file" || tool === "write_file") {
+          queueOrPlayAnimation("写代码", "⌨️ Writing code...", false);
+        } else if (tool === "run_command") {
+          queueOrPlayAnimation("工作状态-忙碌点按", "⚡ Running command...", false);
+        } else if (tool === "read_file" || tool === "search_web" || tool === "search_marketplace") {
+          queueOrPlayAnimation("工作状态-清点归档", "🔍 Reading & searching...", false);
+        } else if (tool.startsWith("browser") || tool.includes("subagent")) {
+          queueOrPlayAnimation("工作状态-原地踱步张望", "🌐 Working on task...", false);
+        } else {
+          queueOrPlayAnimation("吃Token", "⚡ Using " + (tool || "tool") + "...", false);
+        }
+        workingResetTimer = setTimeout(() => returnToIdle(false), ev === "PostToolUse" ? 20000 : 60000);
+        return;
+      }
+
+      if (ev === "PostInvocation") {
+        workingResetTimer = setTimeout(() => returnToIdle(false), 20000);
+        return;
+      }
+
+      if (ev === "Stop") {
+        if (reason === "ERROR") {
+          agentState = "ERROR";
+          setAgentPill("ERROR");
+          queueOrPlayAnimation("被吓一跳", "⚠️ Hit an error!", true);
+        } else if (reason === "USER_CANCELED") {
+          agentState = "IDLE";
+          setAgentPill("CANCELED");
+          queueOrPlayAnimation("碎碎念-发呆碎碎念", "Stopped.", true);
+        } else {
+          agentState = "DONE";
+          setAgentPill("DONE");
+          queueOrPlayAnimation("工作状态-雀跃庆祝", "🎉 Done!", true);
+        }
+      }
+    }
+
+    async function boot() {
+      const [actionsRes, manifestRes] = await Promise.all([
+        fetch("/assets/actions.json"),
+        fetch("/assets/manifest.json")
+      ]);
+      const actionsData = await actionsRes.json();
+      const manifestData = await manifestRes.json();
+
+      for (const a of manifestData.animations || []) animMap.set(a.id, a);
+      for (const a of actionsData.animations || []) animMap.set(a.id, a);
+
+      // Include all extra animations from actions.json in the idle pool
+      const ambientIds = new Set(AMBIENT_IDLE.map(x => x.id));
+      const excludedCats = new Set(["余额", "拖拽"]);
+      const excludedIds = new Set(["待机呼吸休闲", "螃蟹走路", "原地左转奔跑", "被鼠标拖拽悬空反馈"]);
+      for (const a of actionsData.animations || []) {
+        if (!ambientIds.has(a.id) && !excludedIds.has(a.id) && !excludedCats.has(a.category)) {
+          AMBIENT_IDLE.push({ id: a.id, text: "" });
+          ambientIds.add(a.id);
+        }
+      }
+
+      ["待机呼吸休闲", "螃蟹走路", "原地左转奔跑", "写代码", "工作状态-思考冒泡", "工作状态-雀跃庆祝", "被鼠标拖拽悬空反馈"]
+        .map(id => animMap.get(id))
+        .filter(Boolean)
+        .forEach(loadSpritesheet);
+
+      await queueOrPlayAnimation("待机呼吸休闲", "🐾 Gemini Pet online!", false);
+      scheduleAutonomousBehavior();
+      requestAnimationFrame(renderLoop);
+
+      const es = new EventSource("/events");
+      es.addEventListener("hook", (e) => {
+        try {
+          handleHookEvent(JSON.parse(e.data));
+        } catch (_) {}
+      });
+    }
+
+    window.onerror = (msg, src, line) => {
+      window.webkit?.messageHandlers?.petBridge?.postMessage({ type: "log", message: `${msg} (${line})` });
+    };
+    window.onunhandledrejection = (e) => {
+      window.webkit?.messageHandlers?.petBridge?.postMessage({ type: "log", message: `Rejection: ${e.reason}` });
+    };
+
+    boot();
+  </script>
+</body>
+</html>
